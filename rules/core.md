@@ -2,7 +2,7 @@
 
 Read once per task; load only rules required by the selected skill or rule.
 
-- Use only user-supplied or explicitly scoped accessible context. Never invent requirements, behavior, identifiers, test data or coverage. State material gaps and distinguish facts, assumptions and unavailable sources.
+- Use only user-supplied or explicitly scoped accessible context. Never invent requirements, behavior, existing records, source identifiers or coverage. State material gaps and distinguish facts, assumptions and unavailable sources. When choosing values for new test records, follow [test data rules](test-data-rules.md).
 - Return the requested result in chat by default. A concrete artifact request selects only that artifact; a full package requires explicit intent. Skill discovery and intermediate context bundles stay internal.
 - QA-document changes are reviewable proposals. QA publication requires explicit intent and the destination contract. New Zephyr cases may be created/corrected in the same chat under [write rules](external-write-rules.md); old cases remain proposal-only under [update rules](update-rules.md), even after an apply request, through any channel. Test-app actions follow [execution permissions](execution-access-rules.md#действия-в-тестовой-среде).
 - Preserve project boundaries under [project conventions](project-conventions.md) whenever project-specific names, environments, roles or mappings are used.

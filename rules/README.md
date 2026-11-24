@@ -42,6 +42,7 @@ Read [core.md](core.md) once per task. This index is for discovery; follow only 
 - [task-explanation-rules.md](task-explanation-rules.md): advice-only requests.
 - [test-case-format.md](test-case-format.md): rendering complete cases; [test-case-setup-rules.md](test-case-setup-rules.md): administration assertions and property-specific hints.
 - [test-case-image-rules.md](test-case-image-rules.md): optional implementation/design screenshots, source selection, capture and step attachments.
+- [test-data-rules.md](test-data-rules.md): domain-appropriate values for new test records and traceability to the run.
 - [execution-web-rules.md](execution-web-rules.md), [execution-native-rules.md](execution-native-rules.md), [execution-media-rules.md](execution-media-rules.md): selected surface only.
 - [mobile-automation-structure-rules.md](mobile-automation-structure-rules.md): suite layout, shared configuration, selectors and independent test state when creating or reorganizing mobile automation.
 - [terminal-access-rules.md](terminal-access-rules.md): macOS/Windows terminals, SSH test-server diagnostics, command scope and credentials.
