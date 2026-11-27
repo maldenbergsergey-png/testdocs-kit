@@ -413,13 +413,25 @@ async function addComment({ key, comment }) {
   });
 }
 
+const wikiLink = /\[([^\[\]|\r\n]+)\|(https?:\/\/[^\s\[\]|]+)\]/i;
+const wikiCode = /\{code(?::([^}]+))?\}([\s\S]*?)\{code\}/i;
+
 function splitWikiRow(line) {
   const delimiter = line.startsWith("||") ? "||" : "|";
   const source = line.slice(delimiter.length, -delimiter.length);
   const cells = [];
   let current = "";
   for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === "\\" && source[index + 1] === "|") {
+    const character = source[index];
+    if (character === "[" || character === "{") {
+      const match = source.slice(index).match(character === "[" ? wikiLink : wikiCode);
+      if (match?.index === 0) {
+        current += match[0];
+        index += match[0].length - 1;
+        continue;
+      }
+    }
+    if (character === "\\" && source[index + 1] === "|") {
       current += "|";
       index += 1;
     } else if (source.startsWith(delimiter, index)) {
@@ -427,7 +439,7 @@ function splitWikiRow(line) {
       current = "";
       index += delimiter.length - 1;
     } else {
-      current += source[index];
+      current += character;
     }
   }
   cells.push(current);
@@ -438,13 +450,40 @@ function plainWikiText(value) {
   return String(value || "")
     .replace(/\{color:[^}]+\}/g, "")
     .replace(/\{color\}/g, "")
-    .replace(/^\*|\*$/g, "")
-    .trim();
+    .trim()
+    .replace(/^\*|\*$/g, "");
 }
 
 function adfParagraph(value) {
-  const text = plainWikiText(value);
-  return { type: "paragraph", content: text ? [{ type: "text", text }] : [] };
+  const content = [];
+  for (const [lineIndex, line] of value.split(/\\\\/).entries()) {
+    if (lineIndex) content.push({ type: "hardBreak" });
+    const text = plainWikiText(line);
+    let offset = 0;
+    for (const link of text.matchAll(new RegExp(wikiLink.source, "gi"))) {
+      if (link.index > offset) content.push({ type: "text", text: text.slice(offset, link.index) });
+      content.push({ type: "text", text: link[1], marks: [{ type: "link", attrs: { href: link[2] } }] });
+      offset = link.index + link[0].length;
+    }
+    if (offset < text.length) content.push({ type: "text", text: text.slice(offset) });
+  }
+  return { type: "paragraph", content };
+}
+
+function adfCellContent(value) {
+  const content = [];
+  let offset = 0;
+  for (const code of value.matchAll(new RegExp(wikiCode.source, "gi"))) {
+    const before = value.slice(offset, code.index);
+    if (before.trim()) content.push(adfParagraph(before));
+    const block = { type: "codeBlock", content: code[2] ? [{ type: "text", text: code[2] }] : [] };
+    if (code[1]) block.attrs = { language: code[1] };
+    content.push(block);
+    offset = code.index + code[0].length;
+  }
+  const remainder = value.slice(offset);
+  if (remainder.trim() || !content.length) content.push(adfParagraph(remainder));
+  return content;
 }
 
 function jiraWikiChecklistToAdf(markup) {
@@ -473,7 +512,7 @@ function jiraWikiChecklistToAdf(markup) {
         content: splitWikiRow(line).map((cell) => ({
           type: header ? "tableHeader" : "tableCell",
           attrs: {},
-          content: [adfParagraph(cell)]
+          content: adfCellContent(cell)
         }))
       });
       continue;

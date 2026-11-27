@@ -237,6 +237,32 @@ test("Jira Wiki checklist conversion creates ADF headings and tables for Cloud",
   );
 });
 
+test("Jira Cloud checklist cells preserve step breaks, raw code and named requirement links", () => {
+  const request = String.raw`curl 'https://example.test/api' --data-raw '{"value":"A|B\\C"}'`;
+  const adf = jiraWikiChecklistToAdf([
+    "h2. Требует уточнения",
+    "||Номер||Проверка||Как проверить||Ожидаемый результат||Фактический результат||Комментарий||Статус||",
+    String.raw`|1.|Отправка значения|1. Подготовить данные \\ 2. Отправить запрос \\ *Запрос* {code:bash}${request}{code}|Ответ не описан| |Какой ответ вернётся? [Контракт|https://example.test/contracts#value]|{color:#0052cc}*ТРЕБУЕТ УТОЧНЕНИЯ*{color}|`,
+  ].join("\n"));
+  const cells = adf.content[1].content[1].content;
+  assert.equal(cells.length, 7);
+  assert.deepEqual(cells[2].content, [
+    { type: "paragraph", content: [
+      { type: "text", text: "1. Подготовить данные" },
+      { type: "hardBreak" },
+      { type: "text", text: "2. Отправить запрос" },
+      { type: "hardBreak" },
+      { type: "text", text: "Запрос" },
+    ] },
+    { type: "codeBlock", attrs: { language: "bash" }, content: [{ type: "text", text: request }] },
+  ]);
+  assert.deepEqual(cells[5].content[0].content, [
+    { type: "text", text: "Какой ответ вернётся? " },
+    { type: "text", text: "Контракт", marks: [{ type: "link", attrs: { href: "https://example.test/contracts#value" } }] },
+  ]);
+  assert.equal(cells[6].content[0].content[0].text, "ТРЕБУЕТ УТОЧНЕНИЯ");
+});
+
 test("zephyr_get_test_case marks a metadata-only fallback explicitly", async (t) => {
   const calls = [];
   t.mock.method(global, "fetch", async (url) => {

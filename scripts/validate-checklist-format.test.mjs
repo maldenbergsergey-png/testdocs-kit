@@ -35,7 +35,20 @@ test("rejects reordered headers and missing end delimiter", () => {
   assert.throws(() => check("|1.|Закрытие окна|Нажать крестик|Окно закрыто| | | "), /конечный разделитель/);
 });
 
-test("accepts escaped pipes and the separate four-column questions table", () => {
+test("accepts escaped pipes", () => {
   check("|1.|Текст|Открыть окно|Отображается A\\|B| | | |");
-  validateChecklist(`${header}\n|1.|Закрытие окна|Нажать крестик|Окно закрыто| | | |\nh2. Требует уточнения\n||Номер||Вопрос||Текущее наблюдение||Статус||\n|1.|Уточнить правило|Правило отсутствует|ТРЕБУЕТ УТОЧНЕНИЯ|`);
+});
+
+test("preserves pipes inside API code blocks without admitting missing cell spaces", () => {
+  check(String.raw`|1.|Отправка значения|Отправить запрос \\ *Запрос* {code:json}{"value":"A||B"}{code}|Значение сохранено| | | |`);
+  assert.throws(() => check("|1.|Текст|Открыть окно|Отображается A|| | |"), /пустые ячейки разделяются пробелом/);
+});
+
+test("validates the clarification section without requiring an observation", () => {
+  const questions = `h2. Требует уточнения\n${header}`;
+  const row = String.raw`|1.|Сортировка одинаковых цен|1. Открыть список \\ 2. Выбрать сортировку по цене|Порядок при равных ценах не задан| |При одинаковой цене сортировать по названию или по дате добавления? [Сортировка|https://requirements.example.test/list#sort]|{color:#0052cc}*ТРЕБУЕТ УТОЧНЕНИЯ*{color}|`;
+  validateChecklist(`${questions}\n${row}`);
+  validateChecklist(`${questions}\n${row.replace("| |При одинаковой", "|Более новый товар показан первым|При одинаковой")}\nh2. Другой раздел\n${header}\n|2.|Закрытие окна|Нажать крестик|Окно закрыто| | | |`);
+  assert.throws(() => validateChecklist(`${questions}\n${row.replace(/\|При одинаковой.*?(?=\|\{color)/, "| ")}`), /в комментарии должен быть вопрос/);
+  assert.throws(() => validateChecklist(`${questions}\n${row.replace("{color:#0052cc}*ТРЕБУЕТ УТОЧНЕНИЯ*{color}", "OK")}`), /ожидается статус ТРЕБУЕТ УТОЧНЕНИЯ/);
 });
