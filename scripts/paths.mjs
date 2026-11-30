@@ -7,7 +7,7 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const repoRoot = path.resolve(currentDir, "..");
 
-function physicalPath(target) {
+export function physicalPath(target) {
   try { return fs.realpathSync(target); }
   catch (error) {
     if (error.code !== "ENOENT") throw error;

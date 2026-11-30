@@ -5,6 +5,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { assertCodexUnchanged, codexText, codexVersion, readCodexConfig, validateCodexToml, writeCodexConfig } from "./codex-config.mjs";
 import { assertLocalPath, getConfigDir, getConfigFile, getInstallHome, getClaudeConfigFile, getCodexConfigFile, getOpenCodeConfigFile, repoRoot } from "./paths.mjs";
 
 export const DEFAULT_INTERVAL_HOURS = 4;
@@ -13,16 +15,25 @@ export const updateDirectory = () => assertLocalPath(path.join(getConfigDir(), "
 const settingsFile = () => path.join(updateDirectory(), "settings.json");
 const stateFile = () => path.join(updateDirectory(), "state.json");
 const read = (file, fallback = {}) => {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+  let contents;
+  try { contents = fs.readFileSync(file, "utf8"); }
   catch (error) { if (error.code === "ENOENT") return fallback; throw error; }
+  try { return JSON.parse(contents); }
+  catch { throw new Error(`Некорректный JSON в ${file}.`); }
 };
 export const readUpdateState = () => read(stateFile());
 export const readUpdateSettings = () => read(settingsFile());
 function write(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(temp, file);
+  const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
 }
 function git(args, cwd = repoRoot, interactive = false) {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
@@ -203,7 +214,6 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
 function installationTargets(oldRoot, newRoot, config) {
   const targets = new Set([getConfigFile(), path.join(getConfigDir(), "client-snippets")]);
   const clients = config.clients || [];
-  if (clients.includes("codex")) targets.add(getCodexConfigFile());
   if (clients.includes("opencode")) targets.add(getOpenCodeConfigFile());
   if (clients.includes("claude")) targets.add(getClaudeConfigFile());
   // Config files may be linked to a dotfiles directory. Preserve both the link
@@ -231,6 +241,25 @@ function snapshot(targets, backup) {
   write(path.join(backup, "manifest.json"), records);
   return records;
 }
+function writePrivateCopy(file, bytes) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
+}
+
+function copyPrivateIfPresent(source, target) {
+  let bytes;
+  try { bytes = fs.readFileSync(source); }
+  catch (error) { if (error.code === "ENOENT") return; throw error; }
+  writePrivateCopy(target, bytes);
+}
+
+function validateInstalledCodex(file) {
+  const snapshot = readCodexConfig(file);
+  if (snapshot.hash === null) throw new Error("Установщик не подготовил конфигурацию Codex.");
+  validateCodexToml(codexText(snapshot));
+  return snapshot;
+}
+
 function restore(records) {
   for (const { target, stored, exists } of records) {
     fs.rmSync(target, { recursive: true, force: true });
@@ -241,12 +270,40 @@ function restore(records) {
   }
 }
 
+function restoreCodex(transaction) {
+  const plan = transaction.codex;
+  if (!plan?.published) return;
+  let current;
+  try { current = readCodexConfig(plan.target); }
+  catch (error) {
+    if (error.code === "EACCES" || error.code === "EPERM") throw error;
+    return " Конфигурация Codex изменена вне обновления.";
+  }
+  if (!isDeepStrictEqual(codexVersion(current), plan.published)) {
+    if (!isDeepStrictEqual(codexVersion(current), plan.original)) return " Конфигурация Codex изменена вне обновления.";
+    return;
+  }
+  if (plan.original.hash === null) {
+    assertCodexUnchanged(current);
+    fs.rmSync(current.physical);
+  } else {
+    writeCodexConfig(current, fs.readFileSync(plan.backup));
+  }
+}
+
+function rollback(transaction) {
+  const message = restoreCodex(transaction);
+  restore(read(path.join(transaction.backup, "manifest.json")));
+  return message ?? "";
+}
+
 export async function checkForUpdates({ force = false, manual, prepare = install, activate = install } = {}) {
   const releaseLock = acquireUpdateLock();
   if (!releaseLock) return "busy";
   let log;
   let shadow;
   let candidate;
+  let keepCandidate = false;
   try {
     recoverInterruptedUpdate();
     let settings = readUpdateSettings();
@@ -282,43 +339,105 @@ export async function checkForUpdates({ force = false, manual, prepare = install
       }
       const configHash = hash(getConfigFile());
       const config = read(getConfigFile());
+      const codex = config.clients?.includes("codex") ? readCodexConfig(getCodexConfigFile()) : null;
+      if (codex && !fs.existsSync(path.join(root, "scripts", "codex-config.mjs"))) {
+        throw new Error("Версия не поддерживает безопасное обновление Codex.");
+      }
+
       shadow = fs.mkdtempSync(path.join(updateDirectory(), ".prepare-"));
       const shadowConfig = path.join(shadow, "private", "config.json");
+      const shadowCodex = path.join(shadow, "codex", "config.toml");
+      const shadowOpenCode = path.join(shadow, "opencode.json");
       write(shadowConfig, config);
-      if (fs.existsSync(getOpenCodeConfigFile())) fs.copyFileSync(getOpenCodeConfigFile(), path.join(shadow, "opencode.json"));
+      if (codex?.hash != null) writePrivateCopy(shadowCodex, codex.bytes);
+      for (const name of ["generic-mcp.json", "codex-managed.json"]) {
+        const snippet = path.join("client-snippets", name);
+        copyPrivateIfPresent(path.join(getConfigDir(), snippet), path.join(shadow, "private", snippet));
+      }
+      copyPrivateIfPresent(getOpenCodeConfigFile(), shadowOpenCode);
+
       log = fs.openSync(path.join(updateDirectory(), "update.log"), "w", 0o600);
-      const env = childEnvironment(manual);
+      fs.fchmodSync(log, 0o600);
+      const env = { ...childEnvironment(manual), TESTDOCS_PREVIOUS_SKILL_ROOT: oldRoot };
       const installArgs = ["--reuse", "--no-cli", "--skip-browser-auth", ...(manual?.installArgs || [])];
       await prepare(root, installArgs, { ...env,
         TESTDOCS_INSTALL_ROOT: shadow, TESTDOCS_CONFIG_DIR: path.join(shadow, "private"), TESTDOCS_CONFIG_FILE: shadowConfig,
-        TESTDOCS_DATA_DIR: path.join(shadow, "data"), TESTDOCS_CODEX_CONFIG: path.join(shadow, "codex", "config.toml"),
-        TESTDOCS_OPENCODE_CONFIG: path.join(shadow, "opencode.json"),
+        TESTDOCS_DATA_DIR: path.join(shadow, "data"), TESTDOCS_CODEX_CONFIG: shadowCodex,
+        TESTDOCS_OPENCODE_CONFIG: shadowOpenCode,
         XDG_CONFIG_HOME: path.join(shadow, "config"), XDG_DATA_HOME: path.join(shadow, "data"),
         XDG_STATE_HOME: path.join(shadow, "state"), XDG_CACHE_HOME: path.join(shadow, "cache") }, log);
+      const preparedCodex = codex && validateInstalledCodex(shadowCodex);
       if (hash(getConfigFile()) !== configHash) throw new Error("Настройки изменены во время подготовки; повторим позже.");
+      if (codex) assertCodexUnchanged(codex);
+
       const backup = path.join(updateDirectory(), "backups", `${Date.now()}-${process.pid}`);
       const targets = installationTargets(oldRoot, root, config);
       if (manual) targets.push(settingsFile());
-      const records = snapshot(targets, backup);
+      snapshot(targets, backup);
+      const transaction = { backup, previous: checked };
+      const activationEnv = { ...env };
+      if (codex) {
+        // The candidate activates against a separate copy. Only this worker publishes real Codex TOML.
+        const stage = path.join(shadow, "activation", "config.toml");
+        const original = path.join(backup, "codex.toml");
+        if (codex.hash !== null) {
+          writePrivateCopy(stage, codex.bytes);
+          writePrivateCopy(original, codex.bytes);
+        }
+        assertCodexUnchanged(codex);
+        if (hash(getConfigFile()) !== configHash) throw new Error("Настройки изменены перед активацией; повторим позже.");
+        activationEnv.TESTDOCS_CODEX_CONFIG = stage;
+        transaction.codex = { target: codex.target, original: codexVersion(codex), backup: original };
+      }
       // Persist rollback before any real client or skill files are touched (also covers process termination).
-      write(stateFile(), { ...checked, transaction: { backup, previous: checked } });
-      try {
-        await activate(root, [...installArgs, "--activate-update"], { ...env, TESTDOCS_PREVIOUS_SKILL_ROOT: oldRoot }, log);
-        if (manual) write(settingsFile(), settings);
-        write(stateFile(), { commit, activeRoot: root, previousRoot: oldRoot,
-          lastCheckedAt: checked.lastCheckedAt, updatedAt: Date.now(), status: "updated", backup });
-      } catch (error) { restore(records); write(stateFile(), checked); throw error; }
+      write(stateFile(), { ...checked, transaction });
+      await activate(root, [...installArgs, "--activate-update"], activationEnv, log);
+      const activated = codex && validateInstalledCodex(activationEnv.TESTDOCS_CODEX_CONFIG);
+      if (activated && activated.hash !== preparedCodex.hash) {
+        throw new Error("Результат активации Codex отличается от проверенной конфигурации.");
+      }
+      if (manual) write(settingsFile(), settings);
+      if (activated) {
+        writeCodexConfig(codex, activated.bytes, {
+          beforeCommit(published) {
+            transaction.codex.published = published;
+            write(stateFile(), { ...checked, transaction });
+          }
+        });
+        if (validateInstalledCodex(codex.target).hash !== activated.hash) {
+          throw new Error("Конфигурация Codex изменилась сразу после активации.");
+        }
+      }
+      write(stateFile(), { commit, activeRoot: root, previousRoot: oldRoot,
+        lastCheckedAt: checked.lastCheckedAt, updatedAt: Date.now(), status: "updated", backup });
       return "updated";
     } catch (error) {
-      const pending = readUpdateState().transaction;
-      write(stateFile(), { ...checked, status: "failed", message: error.message, ...(pending ? { transaction: pending } : {}) });
+      let pending = readUpdateState().transaction;
+      let message = error.message;
+      if (pending) {
+        try {
+          const detail = rollback(pending);
+          // A user edit after the rename can retain a launcher path into this
+          // checkout. That launcher routes to the previous active release.
+          keepCandidate = Boolean(detail);
+          message += detail;
+          pending = undefined;
+        }
+        catch { message += " Не удалось завершить откат. Повторите обслуживание обновлений."; }
+      }
+      write(stateFile(), { ...checked, status: "failed", message, ...(pending ? { transaction: pending } : {}) });
+      if (log !== undefined) {
+        try { fs.writeSync(log, `Обновление отклонено: ${message}\n`); } catch { /* State still records the error. */ }
+      }
       return "failed";
     }
   } finally {
     try {
       if (log !== undefined) fs.closeSync(log);
       if (shadow) fs.rmSync(shadow, { recursive: true, force: true });
-      if (candidate && readUpdateState().activeRoot !== candidate && !readUpdateState().transaction) fs.rmSync(candidate, { recursive: true, force: true });
+      if (candidate && !keepCandidate && readUpdateState().activeRoot !== candidate && !readUpdateState().transaction) {
+        fs.rmSync(candidate, { recursive: true, force: true });
+      }
     } finally { releaseLock(); }
   }
 }
@@ -326,9 +445,8 @@ export async function checkForUpdates({ force = false, manual, prepare = install
 export function recoverInterruptedUpdate() {
   const state = readUpdateState();
   if (!state.transaction) return;
-  const records = read(path.join(state.transaction.backup, "manifest.json"));
-  restore(records);
-  write(stateFile(), { ...state.transaction.previous, status: "failed", message: "Прерванное обновление отменено." });
+  const detail = rollback(state.transaction);
+  write(stateFile(), { ...state.transaction.previous, status: "failed", message: `Прерванное обновление отменено.${detail}` });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

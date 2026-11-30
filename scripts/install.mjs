@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { installSkillSet } from "./install-skills.mjs";
 import { managementTools as testRunManagementTools } from "../mcp/jira-mcp/test-runs.js";
-import { configureAutoUpdate, previousSkillRoot, acquireUpdateLock, recoverInterruptedUpdate } from "./auto-update.mjs";
+import { configureAutoUpdate, previousSkillRoot, acquireUpdateLock, recoverInterruptedUpdate, readUpdateSettings, readUpdateState } from "./auto-update.mjs";
+import { codexText, mergeCodexConfig, readCodexConfig, writeCodexConfig } from "./codex-config.mjs";
 import { withChecklistPublicationApproval } from "./opencode-checklist-permissions.mjs";
 
 import fs from "node:fs";
@@ -41,8 +42,6 @@ import {
 } from "./config-model.mjs";
 
 const SUPPORTED_CLIENTS = new Set(["codex", "claude", "opencode", "generic"]);
-const MANAGED_BEGIN = "# BEGIN testdocs-kit (managed by npm run setup)";
-const MANAGED_END = "# END testdocs-kit";
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 
 function parseArgs(argv) {
@@ -74,6 +73,7 @@ function parseArgs(argv) {
     if (arg === "--clients") result.clients = argv[++index]?.split(",");
     else if (arg === "--answers") result.answers = argv[++index];
     else if (arg === "--reuse") result.reuse = true;
+    else if (arg === "--repair-codex") result.repairCodex = true;
     else if (arg === "--auto-update") {
       const value = argv[++index];
       if (!["on", "off"].includes(value)) throw new Error("--auto-update: используйте on или off.");
@@ -125,6 +125,7 @@ function showHelp() {
   --clients codex,claude,opencode,generic  Настроить указанные клиенты
   --answers /path/to/answers.json          Взять ответы из JSON без вопросов
   --reuse                                 Применить сохранённые настройки без вопросов
+  --repair-codex                          Восстановить регистрации MCP Codex из сохранённых настроек
   --auto-update on|off                     Автообновление всего пакета (по умолчанию on)
   --update-interval-hours 4                Проверять обновления раз в заданное число часов
   --configure jira|confluence|eva|tms|delivery|integrations|repositories|postman-repository|postman|repository-sources|gitlab|figma|browser|maestro|appium|all
@@ -250,8 +251,8 @@ function readExistingConfig() {
   if (!fs.existsSync(configFile)) return {};
   try {
     return JSON.parse(fs.readFileSync(configFile, "utf8"));
-  } catch (error) {
-    throw new Error(`Не удалось прочитать существующий ${configFile}: ${error.message}`);
+  } catch {
+    throw new Error(`Не удалось прочитать сохранённые настройки: ${configFile}.`);
   }
 }
 
@@ -987,10 +988,6 @@ function installSkills(clients, force, activateUpdate) {
   }
 }
 
-function tomlString(value) {
-  return JSON.stringify(value);
-}
-
 function configuredServers(config) {
   const servers = [];
   if (config.maestro?.enabled) servers.push({ name: "testdocs_maestro", service: "maestro", tools: maestroLocalTools });
@@ -1048,51 +1045,67 @@ function configuredServers(config) {
   return servers;
 }
 
-function codexBlock(config, writeApprovalMode) {
-  const sections = [MANAGED_BEGIN];
+function codexServers(config, approvalMode) {
+  const result = new Map();
   for (const server of configuredServers(config)) {
-    if (server.kind === "remote") {
-      const envHeaders = server.envHttpHeaders
-        ? `\nenv_http_headers = { ${Object.entries(server.envHttpHeaders).map(([key, value]) => `${key} = ${tomlString(value)}`).join(", ")} }`
-        : "";
-      sections.push(`
-[mcp_servers.${server.name}]
-url = ${tomlString(server.url)}
-enabled = true
-required = false${envHeaders}
-default_tools_approval_mode = "${writeApprovalMode}"`);
-      continue;
-    }
-    const args = [launcherFile, server.service, ...(server.id ? [server.id] : [])];
-    const enabledTools = server.tools?.length
-      ? `\nenabled_tools = [${server.tools.map(tomlString).join(", ")}]`
-      : "";
-    sections.push(`
-[mcp_servers.${server.name}]
-command = ${tomlString(process.execPath)}
-args = [${args.map(tomlString).join(", ")}]
-enabled = true
-required = false${server.service === "qa_report" ? "\nstartup_timeout_sec = 120" : ["maestro", "appium"].includes(server.service) ? "\nstartup_timeout_sec = 60\ntool_timeout_sec = 180" : ""}
-${enabledTools}
-default_tools_approval_mode = "${["maestro", "appium", "qa_report"].includes(server.service) ? writeApprovalMode : "approve"}"`);
+    if (result.has(server.name)) throw new Error(`Повторяющееся имя подключения MCP: ${server.name}.`);
+    const remote = server.kind === "remote";
+    const mobile = ["maestro", "appium"].includes(server.service);
+    const personal = server.service === "qa_report";
+    result.set(server.name, {
+      ...(remote ? { url: server.url } : {
+        command: process.execPath,
+        args: [launcherFile, server.service, ...(server.id ? [server.id] : [])]
+      }),
+      enabled: true,
+      required: false,
+      ...(server.envHttpHeaders && { env_http_headers: server.envHttpHeaders }),
+      ...(mobile && { startup_timeout_sec: 60, tool_timeout_sec: 180 }),
+      ...(personal && { startup_timeout_sec: 120 }),
+      ...(server.tools?.length && { enabled_tools: server.tools }),
+      default_tools_approval_mode: remote || mobile || personal ? approvalMode : "approve"
+    });
   }
-  sections.push(MANAGED_END);
-  return `${sections.join("\n")}\n`;
+  return result;
 }
 
-function writeManagedCodexConfig(config, args) {
-  const target = getCodexConfigFile();
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const existing = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
-  const escapedBegin = MANAGED_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const escapedEnd = MANAGED_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const managedPattern = new RegExp(`${escapedBegin}[\\s\\S]*?${escapedEnd}\\n?`, "g");
-  const withoutManaged = existing.replace(managedPattern, "").trimEnd();
-  const writeApprovalMode = codexWriteApprovalMode({ noCli: args.noCli });
-  const next = `${withoutManaged}${withoutManaged ? "\n\n" : ""}${codexBlock(config, writeApprovalMode)}`;
-  if (existing && existing !== next) fs.copyFileSync(target, `${target}.backup-${stamp}`);
-  writeAtomic(target, next);
-  console.log(`Codex настроен: ${target}`);
+function readClientHistory(file) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw new Error("Не удалось прочитать историю регистраций Testdocs Kit.");
+  }
+}
+
+function planCodexConfig(config, existing, args) {
+  const directory = path.join(getConfigDir(), "client-snippets");
+  const historyFile = path.join(directory, "codex-managed.json");
+  const history = readClientHistory(historyFile);
+  const snippet = readClientHistory(path.join(directory, "generic-mcp.json"));
+  const legacy = new Map(Object.entries(snippet.mcpServers ?? {}));
+  const snapshot = readCodexConfig(getCodexConfigFile());
+  const previous = codexServers(migrateConfig(existing), "prompt");
+  const desired = codexServers(config, codexWriteApprovalMode({ noCli: args.noCli || args.repairCodex }));
+  const state = readUpdateState();
+  const roots = [repoRoot, process.env.TESTDOCS_PREVIOUS_SKILL_ROOT, state.activeRoot, state.previousRoot,
+    readUpdateSettings().sourceRoot].filter(Boolean).map((root) => path.resolve(root));
+  const refreshTools = !args.repairCodex && (process.env.TESTDOCS_AUTO_UPDATE_INTERNAL !== "1" ||
+    args.enableJiraWrites || args.enableReleaseTestRunWrites || args.enableTestRunWrites);
+  const refreshHeaders = process.env.TESTDOCS_AUTO_UPDATE_INTERNAL !== "1" && !args.repairCodex && (!args.reuse || args.answers);
+  const { next, history: nextHistory, repaired } = mergeCodexConfig(codexText(snapshot), desired, {
+    previous, history, legacy, roots, refreshTools, refreshHeaders
+  });
+  return () => {
+    const historyText = `${JSON.stringify(nextHistory, null, 2)}\n`;
+    const target = snapshot.target;
+    writeCodexConfig(snapshot, next, { backup: `${target}.backup-${stamp}` });
+    if (JSON.stringify(history) !== JSON.stringify(nextHistory)) {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeAtomic(historyFile, historyText, 0o600);
+    }
+    if (repaired) console.log("Удалён проверенный дублирующий блок прежнего установщика. Сохранена резервная копия.");
+    console.log(`Codex настроен: ${target}`);
+  };
 }
 
 function stableMcpServerConfig(service, id) {
@@ -1349,9 +1362,9 @@ function writeGenericSnippet(config) {
   console.log(`Универсальный MCP-фрагмент: ${target}`);
 }
 
-function configureClients(config, clients, args) {
+function configureClients(config, clients, args, applyCodex) {
   writeGenericSnippet(config);
-  if (clients.includes("codex")) writeManagedCodexConfig(config, args);
+  if (!args.activateUpdate) applyCodex?.();
   if (clients.includes("opencode")) mergeOpenCodeConfig(config, args);
   if (clients.includes("claude")) configureClaude(config, args.noCli, args.activateUpdate);
 }
@@ -1403,6 +1416,11 @@ async function main() {
 
   console.log(`Testdocs Kit\nРепозиторий: ${repoRoot}\n`);
   const existing = readExistingConfig();
+  if (args.repairCodex) {
+    if (!existing.clients?.includes("codex")) throw new Error("В сохранённых настройках Testdocs Kit нет Codex.");
+    planCodexConfig(validateAnswers(existing), existing, args)();
+    return;
+  }
   const repositoriesOnly = ["repositories", "postman-repository", "repository-sources", "gitlab"].includes(args.configure);
   const clients = args.clients
     ? normalizeClients(args.clients)
@@ -1414,8 +1432,9 @@ async function main() {
   if (!clients.length) throw new Error("Не выбран ни один клиент.");
   const config = await collectConfig(args, clients, existing);
   if (args.configure === "postman") {
+    const applyCodex = clients.includes("codex") ? planCodexConfig(config, existing, args) : null;
     savePrivateConfig(config);
-    configureClients(config, clients, args);
+    configureClients(config, clients, args, applyCodex);
     authenticateRemoteMcp(config, clients, args);
     console.log("Настройка Postman сохранена. Завершите вход в выбранном AI-клиенте и перезапустите его, чтобы появились инструменты Postman.");
     console.log(config.repositories?.postman?.enabled
@@ -1505,15 +1524,17 @@ async function main() {
       : "Проверка TLS-сертификатов Jira/Confluence с Basic/PAT включена.");
   }
 
+  const applyCodex = clients.includes("codex") ? planCodexConfig(config, existing, args) : null;
   savePrivateConfig(config);
   if (!args.activateUpdate) installDependencies(args.skipDependencies, config);
   installSkills(clients, args.force, args.activateUpdate);
-  configureClients(config, clients, args);
+  configureClients(config, clients, args, applyCodex);
   // Register independent MCP services before an optional adapter build can fail.
   if (!args.activateUpdate) buildAdapters(config);
   verifyInstallation(args);
   if (args.configure !== "figma") authenticateBrowserSessions(config, args);
   authenticateRemoteMcp(config, clients, args);
+  if (args.activateUpdate) applyCodex?.();
   configureAutoUpdate({ enabled: args.autoUpdate, intervalHours: args.updateIntervalHours });
   if (config.figma?.mode === "browser") {
     console.log("Figma через testdocs_browser: Dev Mode и OAuth Figma MCP не нужны. Откройте ссылку на макет через браузер агента и войдите в Figma.\nДоступны видимые данные и снимки; экспорт зависит от прав на файл. Структура слоёв и скрытые свойства не подтверждаются снимком.");

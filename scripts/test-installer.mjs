@@ -8,6 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { personalQaReportLaunch, validatePersonalQaReport } from "./qa-report-config.mjs";
 import { strict as strictAssert } from "node:assert";
+import { parseToml } from "./vendor/toml.mjs";
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptsDir, "..");
@@ -196,10 +197,8 @@ try {
   assert(!publicConfigs.includes("dummy-jira-password"), "Секрет Jira попал в клиентскую конфигурацию.");
   assert(!publicConfigs.includes("dummy-confluence-password"), "Секрет Confluence попал в клиентскую конфигурацию.");
   assert(!publicConfigs.includes("dummy-jira-gateway") && !publicConfigs.includes("dummy-confluence-gateway"), "X-Sp-Secret попал в клиентскую конфигурацию.");
-  assert(
-    fs.readFileSync(codexConfig, "utf8").split("# BEGIN testdocs-kit").length - 1 === 1,
-    "Повторный запуск продублировал Codex-конфигурацию."
-  );
+  const codexServers = parseToml(fs.readFileSync(codexConfig, "utf8")).mcp_servers;
+  assert(Object.hasOwn(codexServers, "testdocs_jira"), "Повторный запуск потерял MCP Jira в Codex.");
   assert(fs.readFileSync(codexConfig, "utf8").includes("jira_publish_checklist_comment"), "Codex не получил разрешённый checklist-comment tool.");
   assert(fs.readFileSync(codexConfig, "utf8").includes("jira_create_bug"), "Codex не получил разрешённый tool создания багов.");
   assert(fs.readFileSync(codexConfig, "utf8").includes("zephyr_create_test_run"), "Codex не получил разрешённый tool создания Test Run.");

@@ -1,0 +1,34 @@
+model = "fixture-model"
+sandbox_mode = "workspace-write"
+
+[mcp_servers.node_repl]
+command = "node"
+args = ["repl.mjs"]
+
+[mcp_servers.node_repl.env]
+NODE_REPL_FIXTURE = "keep"
+
+[mcp_servers.testdocs_gitlab_1]
+url = "https://gitlab.example.invalid/api/v4/mcp"
+enabled = false
+required = false
+enabled_tools = ["list_projects"]
+disabled_tools = ["write"]
+default_tools_approval_mode = "prompt"
+startup_timeout_sec = 30
+tool_timeout_sec = 120
+env_http_headers = { Authorization = "FIXTURE_GITLAB_TOKEN" }
+
+[mcp_servers.penpot]
+url = "https://penpot.example.invalid/mcp"
+
+[mcp_servers.testdocs_unrelated]
+command = "foreign"
+
+[projects."/fixture/trusted"]
+trust_level = "trusted"
+
+[shell_environment_policy.set]
+FIXTURE_SETTING = "keep"
+
+# END testdocs-kit
