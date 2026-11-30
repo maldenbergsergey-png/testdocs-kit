@@ -19,7 +19,7 @@ Before generating, read:
 
 ## Workflow
 
-1. Accept normalized task or document context from chat, files, or `collect-test-context`. Select the delivery mode before formatting: default chat output or explicitly requested [direct API delivery](../../rules/checklist-delivery-rules.md#direct-api-delivery). For the latter, read the destination contract, preflight the target and initialize task data with `node scripts/task-workspace.mjs init --project <project> --task <task>` from the installed kit before saving the canonical plan/payloads. It does not authorize test execution.
+1. Accept normalized task or document context from chat, files, or `collect-test-context`. Select the delivery mode before formatting: default chat output or explicitly requested [direct API delivery](../../rules/checklist-delivery-rules.md#direct-api-delivery). For the latter, read the destination contract, preflight the target and [initialize the task workspace](../../docs/project-memory.md#рабочая-папка-задачи) before saving the canonical plan/payloads. This does not authorize test execution.
 2. Inventory requirements, criteria, fields, roles, states, errors and supported surfaces within the requested scope before drafting.
 3. Classify relevant comments as decisions, clarifications, unresolved questions, or previous tester checklists/execution evidence. Treat previous checklists as practitioner evidence, validate their scenarios against current requirements, and preserve the comment link or ID plus author/date when available.
 4. Select applicable test techniques and sufficient data under the test design rules. Decompose the selected requirements under the standard's source-wording and one-outcome rules; merge duplicate criteria and split independently assessed outcomes.

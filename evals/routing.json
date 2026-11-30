@@ -404,5 +404,19 @@
     "skill": "manage-test-run",
     "artifact": "run_statistics",
     "collect": true
+  },
+  {
+    "id": "remember_project_swagger",
+    "prompt": "Для проекта задачи DEMO-123 запомни https://api.example.invalid/swagger как Swagger Stage. Нужно только сохранить ссылку на будущее.",
+    "skill": "collect-test-context",
+    "artifact": "context",
+    "collect": true
+  },
+  {
+    "id": "read_local_project_memory",
+    "prompt": "Покажи сохранённые ссылки и правила для локального проекта Store в namespace personal. Нужна только локальная память.",
+    "skill": "collect-test-context",
+    "artifact": "context",
+    "collect": false
   }
 ]

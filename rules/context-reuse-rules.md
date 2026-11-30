@@ -5,6 +5,7 @@ Load for persisted context, continuation, or reuse between related tasks. The co
 ## Scope and storage
 
 - Store sanitized context in the kit user-data directory outside the repository. Use [the context helper](../scripts/context-store.mjs) through [its file contract](../docs/context-reuse.md). Reports and execution evidence remain in their existing task workspace; installation and updates must preserve both.
+- For persistent project conventions, link recovery and automatic discovery of relevant previous runs, use [project memory](project-memory-rules.md) after reading current task material.
 - Identify a snapshot by the exact configured connection/instance, project, confirmed feature anchor, requirement/release scope, originating task and platform. Resolve connection ambiguity before reading local context too. A matching title or issue-key shape does not establish a relation.
 - Use a supplied or retrieved parent/story/feature relation as the shared anchor. Without one, use the task's own stable reference and keep the snapshot task-scoped. When no release/branch is specified, use the literal scope `current`; it makes no release claim and still requires freshness checks in a later task.
 - Access only metadata for the anchored feature/scope first. Load selected sections, not all saved tasks, full chat histories or raw duplicate payloads. A summary helps select sections; it is not sufficient evidence for exact behavior.

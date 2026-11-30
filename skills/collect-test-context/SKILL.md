@@ -1,6 +1,6 @@
 ---
 name: collect-test-context
-description: Retrieve and normalize scoped QA sources or verified saved task/feature context. Use for supplied issue/page/design/API/TMS references, chat/files or an explicitly scoped search when another QA workflow needs context or the user asks to collect it. Return evidence and gaps to the caller.
+description: Collect scoped QA sources from issue, page, design, API, TMS, chat, files or saved context. Also use for direct requests to show, save or correct a project's QA links, rules or testing history. Return evidence and gaps for downstream QA work.
 ---
 
 # Collect test context
@@ -31,11 +31,9 @@ Accept:
 
 Preserve the caller's selected intent and requested output. Do not select or load downstream skills during collection. When directly invoked without a clear result intent, return collected context and material gaps.
 
-For a task/subtask estimate, read the full supplied task, its parent story, the linked tasks and siblings in that feature's scope, and the documents defining their behavior. Map each task's change and dependencies before allocating hours. This feature-scoped completeness is not permission to crawl an entire project; inaccessible or partial sources remain explicit gaps. Parent and sibling context does not make their entire testing effort part of the target subtask.
+For estimates, read the full task, parent story, in-scope linked tasks and siblings, and their requirements. Map their changes and dependencies separately before estimating. Preserve the target's testing boundary and report source gaps.
 
 ## Discover capabilities
-
-Apply context reuse before retrieval. Collect missing/stale material or explicit refreshes; reused page text does not establish complete knowledge discovery.
 
 Match live tool schemas to the needed source. When previous checklists matter, search personal QA Report by the scoped key or title. A supplied one-off session selects its report. For shell reads follow [terminal access](../../rules/terminal-access-rules.md).
 
@@ -49,7 +47,9 @@ When more than one Jira or company connection could satisfy the same key, stop b
 
 ## Saved context and model roles
 
-For continuation, related tasks or substantive reusable context, follow [saved-context rules](../../rules/context-reuse-rules.md) using [the helper](../../scripts/context-store.mjs) and [its contract](../../docs/context-reuse.md). List metadata, verify selected sources, read applicable sections and collect gaps. Save when identity permits. For explicit delegation, follow [model roles](../../rules/model-routing-rules.md); the caller keeps artifact decisions.
+Use [project memory](../../rules/project-memory-rules.md) after the current task material, including automatic link recovery and relevant past runs. For a direct memory request, resolve the exact project, complete the requested local operation, and return its result without a QA artifact.
+
+For continuation or related tasks, follow [saved-context rules](../../rules/context-reuse-rules.md) and [the helper contract](../../docs/context-reuse.md). Confirm the task/feature first, verify selected saved sources and retrieve gaps. Save substantive reuse when identity permits. For explicit delegation, follow [model roles](../../rules/model-routing-rules.md).
 
 ## Workflow
 
@@ -62,7 +62,7 @@ For continuation, related tasks or substantive reusable context, follow [saved-c
 7. For a supplied Figma selection link, preserve the exact file/node identity and retrieve only that node and materially required supported states. For a supplied Postman workspace/collection/request, retrieve only that API scope. For logs, require an environment plus a time or correlation boundary before querying.
 8. Before summarizing, build the complete structured-source inventory required by `integration-rules.md`, preserving exact values and conditions. Mark each item retrieved, ambiguous or unavailable; never collapse unprocessed fields.
 9. When existing coverage matters, use targeted discovery in this order: directly linked cases; cases explicitly named in sources; cases associated with a relevant parent, epic, or affected function when supported; focused search by stable page, function, block, or scenario terms; a confirmed folder or TMS area. Preserve raw product fields and stable identifiers. If a case key is known, read it directly. Do not use project-wide `get all` by default. For release Test Run selection, the confirmed folder is a hard search boundary, but every case inside it may be inspected when semantic fallback is required.
-10. If no external URL or key is supplied, use only the supplied chat, files, and explicitly scoped sources. Do not search an arbitrary external project.
+10. Without an external anchor, use supplied material and explicitly scoped sources. Look up local memory only for a confirmed project.
 11. Preserve relevant comment evidence with its link or ID, author, date, and evidence type when available. Keep a previous checklist distinct from approved requirements and permanent TMS coverage; preserve its useful scenario text, but do not promote its expected results or execution status to facts without corroboration.
 12. Separate facts, source conflicts, missing permissions, missing capabilities, and missing behavioral information. Use `PARTIAL_CONTEXT` when a page, attachment, table, field list, comment checklist, or relevant linked target was truncated or only partly retrieved.
 13. Normalize the evidence into the context bundle from `integration-rules.md`.
@@ -71,7 +71,7 @@ For continuation, related tasks or substantive reusable context, follow [saved-c
 ## Failure and fallback
 
 - `AUTH_REQUIRED`: follow [read recovery](../../rules/source-reading-rules.md).
-- `NOT_FOUND`: report the exact reference and instance checked.
+- `NOT_FOUND`: for a needed saved link, try scoped replacement per project memory. Report the exact reference and instance if the gap remains.
 - `PERMISSION_DENIED`: request access to the exact resource or usable manual content; do not claim absence.
 - `CAPABILITY_UNAVAILABLE`: name the missing capability and request manual content or an export.
 - `AMBIGUOUS_INSTANCE`: list the candidate connections without opening either one further.

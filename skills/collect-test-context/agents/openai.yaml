@@ -1,4 +1,4 @@
 interface:
   display_name: "Collect Test Context"
-  short_description: "Gather Jira, Confluence, and TMS context"
-  default_prompt: "Use $collect-test-context to gather Jira, Confluence, and TMS context for the QA task I provide."
+  short_description: "Gather QA sources and manage project memory"
+  default_prompt: "Use $collect-test-context to gather my task sources or show the QA information saved for my project."

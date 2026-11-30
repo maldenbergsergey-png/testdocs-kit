@@ -49,6 +49,7 @@ Read [core.md](core.md) once per task. This index is for discovery; follow only 
 - [source-reading-rules.md](source-reading-rules.md): optional assistant, matching MCP and existing browser priority for source reads.
 - [browser-session-rules.md](browser-session-rules.md): browser selection, reuse of readable sources and necessary authentication recovery.
 - [context-reuse-rules.md](context-reuse-rules.md): scoped saved context, source freshness and cross-platform applicability.
+- [project-memory-rules.md](project-memory-rules.md): sources first, isolated project conventions, link recovery and run history.
 - [knowledge-discovery-rules.md](knowledge-discovery-rules.md): scoped base/change document discovery, applicability and reconciliation before QA documentation.
 - [model-routing-rules.md](model-routing-rules.md): explicitly enabled model roles and bounded delegation.
 - [execution-access-rules.md](execution-access-rules.md): test-environment action authorization, missing access/materials, pending scope and independent checks.
