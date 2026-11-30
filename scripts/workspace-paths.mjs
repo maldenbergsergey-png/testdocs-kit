@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { assertLocalPath } from "./paths.mjs";
 
 // Keep existing task paths stable; hash the exact value to distinguish readable slug collisions.
 export function workspaceSegment(value, label) {
@@ -31,9 +32,9 @@ export function projectIdentity({ tracker, instance, project }) {
 
 export function projectPath(dataRoot, identity) {
   const key = crypto.createHash("sha256").update(JSON.stringify(projectIdentity(identity))).digest("hex");
-  return path.join(dataRoot, "projects", "by-instance", key);
+  return assertLocalPath(path.join(dataRoot, "projects", "by-instance", key));
 }
 
 export function projectTaskPath(dataRoot, identity, task) {
-  return path.join(projectPath(dataRoot, identity), "tasks", workspaceSegment(task, "task"));
+  return assertLocalPath(path.join(projectPath(dataRoot, identity), "tasks", workspaceSegment(task, "task")));
 }

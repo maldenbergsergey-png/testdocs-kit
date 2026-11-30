@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { getDataDir } from "./paths.mjs";
+import { assertLocalPath, getDataDir } from "./paths.mjs";
 import { projectIdentity, projectPath, projectTaskPath, workspaceSegment } from "./workspace-paths.mjs";
 
 function fail(message) {
@@ -34,16 +34,6 @@ function parseArgs(argv) {
   return result;
 }
 
-function workspacePath(project, task) {
-  return path.join(
-    getDataDir(),
-    "projects",
-    safeSegment(project, "project"),
-    "tasks",
-    safeSegment(task, "task")
-  );
-}
-
 function show(value, json) {
   process.stdout.write(json ? `${JSON.stringify(value, null, 2)}\n` : `${value.path}\n`);
 }
@@ -59,9 +49,10 @@ if (args.tracker !== undefined || args.instance !== undefined) {
   try { identity = projectIdentity(args); } catch (error) { fail(error.message); }
 }
 const dataRoot = getDataDir();
+const projectRoot = () => assertLocalPath(path.join(dataRoot, "projects", safeSegment(args.project, "project")));
 if (args.command === "list") {
   if (!args.project) fail("Для list укажите --project.");
-  const root = identity ? projectPath(dataRoot, identity) : path.join(dataRoot, "projects", safeSegment(args.project, "project"));
+  const root = identity ? projectPath(dataRoot, identity) : projectRoot();
   const tasksRoot = path.join(root, "tasks");
   const tasks = fs.existsSync(tasksRoot)
     ? fs.readdirSync(tasksRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
@@ -71,7 +62,7 @@ if (args.command === "list") {
 }
 
 if (!args.project || !args.task) fail("Для init/path укажите --project и --task.");
-const target = identity ? projectTaskPath(dataRoot, identity, args.task) : workspacePath(args.project, args.task);
+const target = identity ? projectTaskPath(dataRoot, identity, args.task) : assertLocalPath(path.join(projectRoot(), "tasks", safeSegment(args.task, "task")));
 const metadataFile = path.join(target, "workspace.json");
 let metadata = {};
 if (fs.existsSync(metadataFile)) {

@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getConfigDir } from "./paths.mjs";
+import { assertLocalPath, getConfigDir } from "./paths.mjs";
 import relay from "../mcp/read-relay.cjs";
 
-export const readRelaysFile = () => process.env.TESTDOCS_READ_RELAYS_FILE || path.join(getConfigDir(), "read-relays.json");
+export const readRelaysFile = () => assertLocalPath(process.env.TESTDOCS_READ_RELAYS_FILE || path.join(getConfigDir(), "read-relays.json"));
 
 export function loadReadRelays() {
   let config;
@@ -47,6 +47,7 @@ export function issueRouting(config, settings) {
 }
 
 export function writePrivate(file, contents) {
+  assertLocalPath(file);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
   try {

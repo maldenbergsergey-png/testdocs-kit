@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { repoRoot } from "./paths.mjs";
+import { getConfigFile, getDataDir, repoRoot } from "./paths.mjs";
 import { acquireUpdateLock, activeRelease, checkForUpdates, readUpdateSettings, readUpdateState,
   updateDirectory, updateDue } from "./auto-update.mjs";
 
@@ -36,9 +36,10 @@ function fixture(t) {
   // for a skills/remote-MCP-only installation. No network or deployed paths are used.
   for (const name of ["scripts", "mcp", "rules", "integrations", "examples", "docs", "evals"]) {
     fs.cpSync(path.join(repoRoot, name), path.join(remote, name), { recursive: true,
-      filter: (source) => !["node_modules", "dist", "__pycache__"].includes(path.basename(source)) });
+      filter: (source) => !["node_modules", "dist", "__pycache__", "config.json", "opencode.json"].includes(path.basename(source)) &&
+        (!path.basename(source).startsWith(".env") || path.basename(source) === ".env.example") });
   }
-  for (const name of ["package.json", "README.md", "AGENTS.md"]) fs.copyFileSync(path.join(repoRoot, name), path.join(remote, name));
+  for (const name of [".gitignore", "package.json", "README.md", "AGENTS.md"]) fs.copyFileSync(path.join(repoRoot, name), path.join(remote, name));
   put(path.join(remote, "skills", "demo", "SKILL.md"), "v1\n[contract](../../rules/core.md)\n");
   put(path.join(remote, "skills", "retired", "SKILL.md"), "retired\n");
   const commit = () => { git(remote, "add", "."); git(remote, "commit", "--quiet", "-m", "Fixture release"); return git(remote, "rev-parse", "HEAD"); };
@@ -142,6 +143,87 @@ test("full release activates with real installer, preserves user data and source
   assert.match(disabled, /отключено/);
   assert.equal(activeRelease(), state.activeRoot, "Disabling checks must not roll back the installed version");
   assert.equal(await checkForUpdates({ force: true }), "skipped");
+});
+
+test("manual update from a fresh checkout retries index-pack in a clean directory and preserves an older installation", { skip: process.platform === "win32" }, (t) => {
+  const f = fixture(t);
+  for (const file of [f.settings, f.state]) fs.rmSync(file); // Installation predates the updater.
+  put(path.join(f.root, "data", "projects", "run.json"), "local test history");
+  put(path.join(f.root, "private", "sessions", "jira.json"), "local session");
+  put(path.join(f.source, "skills", "demo", "SKILL.md"), "older checkout with local edits\n");
+  put(path.join(f.remote, "skills", "demo", "SKILL.md"), "v2\n");
+  const head = f.commit();
+  const fresh = path.join(f.root, "fresh checkout");
+  git(f.root, "clone", "--quiet", f.remote, fresh);
+  const fakeGit = path.join(f.root, "bin", "git");
+  const attempts = path.join(f.root, "attempts");
+  put(fakeGit, `#!/bin/sh
+if [ "$1" = pull ]; then exit 97; fi
+if [ "$1" = fetch ]; then
+  printf '%s\\n' "$PWD" >> "$TESTDOCS_FIXTURE_ATTEMPTS"
+  if [ "$TESTDOCS_FIXTURE_ALWAYS_FAIL" = 1 ] || [ "$(wc -l < "$TESTDOCS_FIXTURE_ATTEMPTS")" -eq 1 ]; then
+    printf '%s\\n' 'fatal: mmap failed: Operation timed out' 'fatal: fetch-pack: invalid index-pack output' >&2
+    exit 1
+  fi
+fi
+exec "$TESTDOCS_FIXTURE_GIT" "$@"
+`);
+  fs.chmodSync(fakeGit, 0o755);
+  const env = { ...process.env, PATH: `${path.dirname(fakeGit)}${path.delimiter}${process.env.PATH}`,
+    TESTDOCS_FIXTURE_GIT: command("sh", ["-c", "command -v git"], f.root),
+    TESTDOCS_FIXTURE_ATTEMPTS: attempts, GIT_DIR: path.join(f.source, ".git") };
+  const args = [path.join(fresh, "scripts", "update.mjs"), "--previous-checkout", f.source, "--auto-update", "off", "--update-interval-hours", "8"];
+  const before = fs.readFileSync(f.env.TESTDOCS_CONFIG_FILE, "utf8");
+  const failed = spawnSync(process.execPath, args, { cwd: fresh, encoding: "utf8", env: { ...env, TESTDOCS_FIXTURE_ALWAYS_FAIL: "1" } });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /mmap\/index-pack/);
+  assert.equal(fs.readFileSync(f.env.TESTDOCS_CONFIG_FILE, "utf8"), before);
+  assert.deepEqual(fs.readdirSync(path.join(updateDirectory(), "releases")), []);
+  assert.equal(fs.readFileSync(attempts, "utf8").trim().split("\n").length, 2);
+  fs.rmSync(attempts);
+
+  assert.match(command(process.execPath, args, fresh, env), /Обновление завершено/);
+  const [first, second] = fs.readFileSync(attempts, "utf8").trim().split("\n");
+  assert.notEqual(first, second);
+  assert(!fs.existsSync(first));
+  assert.equal(readUpdateState().activeRoot, second);
+  assert.equal(readUpdateState().commit, head);
+  assert.equal(readUpdateSettings().sourceRoot, fresh);
+  assert.equal(readUpdateSettings().enabled, false);
+  assert.equal(readUpdateSettings().intervalHours, 8);
+  assert.equal(git(f.source, "rev-parse", "HEAD"), f.initial);
+  assert.match(fs.readFileSync(path.join(f.source, "skills", "demo", "SKILL.md"), "utf8"), /local edits/);
+  assert.match(fs.readFileSync(path.join(f.root, ".agents", "skills", "demo", "SKILL.md"), "utf8"), /^v2/);
+  assert.equal(fs.readFileSync(path.join(f.root, "data", "projects", "run.json"), "utf8"), "local test history");
+  assert.equal(fs.readFileSync(path.join(f.root, "private", "sessions", "jira.json"), "utf8"), "local session");
+  assert.equal(JSON.parse(fs.readFileSync(f.env.TESTDOCS_CONFIG_FILE)).privateMarker, "preserve-private-value");
+
+  // Manual refresh still works when background checks are disabled.
+  assert.match(command(process.execPath, args, fresh, env), /Обновление завершено/);
+  assert.equal(readUpdateSettings().enabled, false);
+});
+
+test("private state is excluded from normal staging and storage refuses Git paths", (t) => {
+  const f = fixture(t);
+  if (fs.existsSync(path.join(repoRoot, ".git"))) {
+    assert.equal(git(repoRoot, "ls-files", "--cached", "--ignored", "--exclude-from=.gitignore"), "",
+      "Remove local files from the Git index before publishing the kit.");
+  }
+  for (const name of ["MCP-OLD/server.js", "unexpected-project.txt", "mcp/jira-mcp/.env.production",
+    "mcp/jira-mcp/config.json", "docs/projects/development/run.json", "scripts/evidence/result.json"]) {
+    put(path.join(f.source, name), "private");
+  }
+  put(path.join(f.source, "skills", "demo", "references", "guide.md"), "shared resource");
+  git(f.source, "add", ".");
+  assert.equal(git(f.source, "diff", "--cached", "--name-only"), "skills/demo/references/guide.md");
+  process.env.TESTDOCS_DATA_DIR = path.join(f.source, "new-local-data");
+  assert.throws(getDataDir, /вне Git-репозитория/);
+  if (process.platform !== "win32") {
+    const symlink = path.join(f.root, "config-link.json");
+    fs.symlinkSync(path.join(f.remote, "missing-config.json"), symlink);
+    process.env.TESTDOCS_CONFIG_FILE = symlink;
+    assert.throws(getConfigFile, /вне Git-репозитория/);
+  }
 });
 
 test("failed preparation and activation preserve installed files; interrupted transactions recover", async (t) => {

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,6 +6,34 @@ import { fileURLToPath } from "node:url";
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const repoRoot = path.resolve(currentDir, "..");
+
+function physicalPath(target) {
+  try { return fs.realpathSync(target); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    const parent = path.dirname(target);
+    if (parent === target) throw error;
+    let link;
+    try { link = fs.readlinkSync(target); }
+    catch (probe) { if (!["ENOENT", "EINVAL"].includes(probe.code)) throw probe; }
+    if (link) return physicalPath(path.resolve(parent, link));
+    return path.join(physicalPath(parent), path.basename(target));
+  }
+}
+
+export function assertLocalPath(value) {
+  const target = path.resolve(value);
+  const source = physicalPath(repoRoot);
+  for (const location of new Set([target, physicalPath(target)])) {
+    for (let current = location; ; current = path.dirname(current)) {
+      if (current === source || fs.existsSync(path.join(current, ".git"))) {
+        throw new Error(`Выберите путь вне Git-репозитория для локальных данных Testdocs Kit: ${target}`);
+      }
+      if (current === path.dirname(current)) break;
+    }
+  }
+  return target;
+}
 
 export function getInstallHome() {
   return process.env.TESTDOCS_INSTALL_ROOT
@@ -14,58 +43,56 @@ export function getInstallHome() {
 
 export function getConfigDir() {
   if (process.env.TESTDOCS_CONFIG_DIR) {
-    return path.resolve(process.env.TESTDOCS_CONFIG_DIR);
+    return assertLocalPath(process.env.TESTDOCS_CONFIG_DIR);
   }
 
   if (process.env.TESTDOCS_INSTALL_ROOT) {
-    return path.join(getInstallHome(), ".config", "testdocs-kit");
+    return assertLocalPath(path.join(getInstallHome(), ".config", "testdocs-kit"));
   }
 
   if (process.platform === "win32" && process.env.APPDATA) {
-    return path.join(process.env.APPDATA, "testdocs-kit");
+    return assertLocalPath(path.join(process.env.APPDATA, "testdocs-kit"));
   }
 
   const xdgConfig = process.env.XDG_CONFIG_HOME;
-  return path.join(xdgConfig ? path.resolve(xdgConfig) : path.join(getInstallHome(), ".config"), "testdocs-kit");
+  return assertLocalPath(path.join(xdgConfig || path.join(getInstallHome(), ".config"), "testdocs-kit"));
 }
 
 export function getConfigFile() {
-  return process.env.TESTDOCS_CONFIG_FILE
-    ? path.resolve(process.env.TESTDOCS_CONFIG_FILE)
-    : path.join(getConfigDir(), "config.json");
+  return assertLocalPath(process.env.TESTDOCS_CONFIG_FILE || path.join(getConfigDir(), "config.json"));
 }
 
 export function getDataDir() {
   if (process.env.TESTDOCS_DATA_DIR) {
-    return path.resolve(process.env.TESTDOCS_DATA_DIR);
+    return assertLocalPath(process.env.TESTDOCS_DATA_DIR);
   }
 
   if (process.env.TESTDOCS_INSTALL_ROOT) {
-    return path.join(getInstallHome(), ".local", "share", "testdocs-kit");
+    return assertLocalPath(path.join(getInstallHome(), ".local", "share", "testdocs-kit"));
   }
 
   if (process.platform === "win32" && process.env.LOCALAPPDATA) {
-    return path.join(process.env.LOCALAPPDATA, "testdocs-kit");
+    return assertLocalPath(path.join(process.env.LOCALAPPDATA, "testdocs-kit"));
   }
 
   const xdgData = process.env.XDG_DATA_HOME;
-  return path.join(xdgData ? path.resolve(xdgData) : path.join(getInstallHome(), ".local", "share"), "testdocs-kit");
+  return assertLocalPath(path.join(xdgData || path.join(getInstallHome(), ".local", "share"), "testdocs-kit"));
 }
 
 export function getSessionFile(service) {
-  return path.join(getConfigDir(), "sessions", `${service}.json`);
+  return assertLocalPath(path.join(getConfigDir(), "sessions", `${service}.json`));
 }
 
 export function getCodexConfigFile() {
-  return process.env.TESTDOCS_CODEX_CONFIG
-    ? path.resolve(process.env.TESTDOCS_CODEX_CONFIG)
-    : path.join(getInstallHome(), ".codex", "config.toml");
+  return assertLocalPath(process.env.TESTDOCS_CODEX_CONFIG || path.join(getInstallHome(), ".codex", "config.toml"));
 }
 
 export function getOpenCodeConfigFile() {
-  return process.env.TESTDOCS_OPENCODE_CONFIG
-    ? path.resolve(process.env.TESTDOCS_OPENCODE_CONFIG)
-    : path.join(getInstallHome(), ".config", "opencode", "opencode.json");
+  return assertLocalPath(process.env.TESTDOCS_OPENCODE_CONFIG || path.join(getInstallHome(), ".config", "opencode", "opencode.json"));
+}
+
+export function getClaudeConfigFile() {
+  return assertLocalPath(path.join(getInstallHome(), ".claude.json"));
 }
 
 export const launcherFile = path.join(repoRoot, "scripts", "launch-mcp.mjs");

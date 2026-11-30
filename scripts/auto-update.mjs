@@ -5,11 +5,11 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { getConfigDir, getConfigFile, getInstallHome, getCodexConfigFile, getOpenCodeConfigFile, repoRoot } from "./paths.mjs";
+import { assertLocalPath, getConfigDir, getConfigFile, getInstallHome, getClaudeConfigFile, getCodexConfigFile, getOpenCodeConfigFile, repoRoot } from "./paths.mjs";
 
 export const DEFAULT_INTERVAL_HOURS = 4;
 const internal = () => process.env.TESTDOCS_AUTO_UPDATE_INTERNAL === "1";
-export const updateDirectory = () => path.join(getConfigDir(), "auto-update");
+export const updateDirectory = () => assertLocalPath(path.join(getConfigDir(), "auto-update"));
 const settingsFile = () => path.join(updateDirectory(), "settings.json");
 const stateFile = () => path.join(updateDirectory(), "state.json");
 const read = (file, fallback = {}) => {
@@ -24,13 +24,50 @@ function write(file, value) {
   fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temp, file);
 }
-function git(args, cwd = repoRoot) {
+function git(args, cwd = repoRoot, interactive = false) {
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  if (!interactive) Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
+    GIT_SSH_COMMAND: env.GIT_SSH_COMMAND || "ssh -oBatchMode=yes -oConnectTimeout=10" });
+  // An invoking Git hook or shell must not redirect a release fetch into another object store.
+  for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE"]) delete env[key];
   const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: args[0] === "fetch" ? 120000 : 15000, windowsHide: true,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
-      GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || "ssh -oBatchMode=yes -oConnectTimeout=10" } });
+    env, stdio: [interactive ? "inherit" : "ignore", "pipe", "pipe"] });
   // Git errors may include credential-bearing URLs. Keep them out of status and logs.
+  if (args[0] === "fetch" && result.status !== 0 && /mmap failed|invalid index-pack output/i.test(result.stderr || "")) {
+    const error = new Error("Git не смог записать пакеты релиза (mmap/index-pack). Проверьте, что каталог настроек находится на локальном диске.");
+    error.code = "RELEASE_PACK_FAILED";
+    throw error;
+  }
   if (result.error || result.status !== 0) throw new Error("Git недоступен или источник обновлений не ответил.");
   return result.stdout.trim();
+}
+
+function tracking(sourceRoot) {
+  const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"], sourceRoot);
+  const remote = git(["config", `branch.${branch}.remote`], sourceRoot);
+  const ref = git(["config", `branch.${branch}.merge`], sourceRoot);
+  if (!/^refs\/heads\/.+/.test(ref) || remote === ".") throw new Error("Нет удалённой tracking-ветки.");
+  return { sourceRoot, remote: git(["remote", "get-url", remote], sourceRoot), ref };
+}
+
+function downloadRelease(settings, commit, interactive) {
+  const releases = assertLocalPath(path.join(updateDirectory(), "releases"));
+  fs.mkdirSync(releases, { recursive: true, mode: 0o700 });
+  for (let attempt = 0; ; attempt++) {
+    const root = fs.mkdtempSync(path.join(fs.realpathSync(releases), `${commit}-`));
+    try {
+      git(["init", "--quiet"], root);
+      git(["remote", "add", "origin", settings.remote], root);
+      git(["fetch", "--quiet", "--depth=1", "origin", settings.ref], root, interactive);
+      if (git(["rev-parse", "FETCH_HEAD"], root) !== commit) throw new Error("Ветка изменилась во время загрузки; повторите обновление.");
+      git(["checkout", "--quiet", "--detach", commit], root);
+      return root;
+    } catch (error) {
+      fs.rmSync(root, { recursive: true, force: true });
+      if (error.code !== "RELEASE_PACK_FAILED" || attempt > 0) throw error;
+    }
+  }
 }
 
 export function acquireUpdateLock(root = updateDirectory()) {
@@ -72,23 +109,14 @@ export function configureAutoUpdate({ enabled, intervalHours, sourceRoot = repoR
   const settings = { ...previous, enabled: enabled ?? previous.enabled ?? true, intervalHours: interval };
   let commit;
   try { commit = git(["rev-parse", "HEAD"], sourceRoot); } catch { /* Archive installations have no Git version. */ }
-  if (!settings.enabled) settings.sourceRoot = sourceRoot;
-  if (settings.enabled) {
-    try {
-      // An installed release keeps its original source; a manual setup may select a new upstream.
-      const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"], sourceRoot);
-      const remote = git(["config", `branch.${branch}.remote`], sourceRoot);
-      const ref = git(["config", `branch.${branch}.merge`], sourceRoot);
-      if (!/^refs\/heads\/.+/.test(ref) || remote === ".") throw new Error("Нет удалённой tracking-ветки.");
-      const url = git(["remote", "get-url", remote], sourceRoot);
+  try {
+    // An installed release keeps its original source; a setup from a clone can select a new upstream.
+    Object.assign(settings, tracking(sourceRoot));
+  } catch {
+    if (!settings.remote || !settings.ref) {
+      if (settings.enabled) console.warn("Автообновление не включено: нужна Git-ветка с настроенным upstream.");
+      settings.enabled = false;
       settings.sourceRoot = sourceRoot;
-      settings.remote = url;
-      settings.ref = ref;
-    } catch {
-      if (!settings.remote || !settings.ref) {
-        settings.enabled = false;
-        console.warn("Автообновление не включено: нужна Git-ветка с настроенным upstream. Ручное обновление доступно.");
-      }
     }
   }
   write(settingsFile(), settings);
@@ -165,9 +193,9 @@ function install(root, args, env, log) {
   });
 }
 
-function childEnvironment() {
+function childEnvironment(manual) {
   return { ...process.env, TESTDOCS_AUTO_UPDATE_INTERNAL: "1", TESTDOCS_AUTO_UPDATE: "0",
-    TESTDOCS_ENABLE_JIRA_WRITES: "0", TESTDOCS_ENABLE_RELEASE_TEST_RUN_WRITES: "0", TESTDOCS_ENABLE_TEST_RUN_WRITES: "0",
+    ...(!manual && { TESTDOCS_ENABLE_JIRA_WRITES: "0", TESTDOCS_ENABLE_RELEASE_TEST_RUN_WRITES: "0", TESTDOCS_ENABLE_TEST_RUN_WRITES: "0" }),
     GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", npm_config_audit: "false", npm_config_fund: "false" };
 }
 function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"); }
@@ -177,7 +205,7 @@ function installationTargets(oldRoot, newRoot, config) {
   const clients = config.clients || [];
   if (clients.includes("codex")) targets.add(getCodexConfigFile());
   if (clients.includes("opencode")) targets.add(getOpenCodeConfigFile());
-  if (clients.includes("claude")) targets.add(path.join(getInstallHome(), ".claude.json"));
+  if (clients.includes("claude")) targets.add(getClaudeConfigFile());
   // Config files may be linked to a dotfiles directory. Preserve both the link
   // and its contents when the installer writes through it.
   for (const target of [...targets]) {
@@ -188,7 +216,7 @@ function installationTargets(oldRoot, newRoot, config) {
   const dirs = [];
   if (clients.some((client) => ["codex", "opencode", "generic"].includes(client))) dirs.push(path.join(getInstallHome(), ".agents", "skills"));
   if (clients.includes("claude")) dirs.push(path.join(getInstallHome(), ".claude", "skills"));
-  for (const dir of dirs) for (const name of names) targets.add(path.join(dir, name));
+  for (const dir of dirs) for (const name of names) targets.add(path.join(assertLocalPath(dir), name));
   return [...targets];
 }
 function snapshot(targets, backup) {
@@ -213,7 +241,7 @@ function restore(records) {
   }
 }
 
-export async function checkForUpdates({ force = false, prepare = install, activate = install } = {}) {
+export async function checkForUpdates({ force = false, manual, prepare = install, activate = install } = {}) {
   const releaseLock = acquireUpdateLock();
   if (!releaseLock) return "busy";
   let log;
@@ -221,30 +249,34 @@ export async function checkForUpdates({ force = false, prepare = install, activa
   let candidate;
   try {
     recoverInterruptedUpdate();
-    const settings = readUpdateSettings();
+    let settings = readUpdateSettings();
     const state = readUpdateState();
-    if (!updateDue(settings, force ? {} : state)) return "skipped";
+    if (!manual && !updateDue(settings, force ? {} : state)) return "skipped";
     const checked = { ...state, lastCheckedAt: Date.now() };
     write(stateFile(), checked); // Includes failures: offline machines don't retry on every launch.
     try {
-      const output = git(["ls-remote", "--exit-code", settings.remote, settings.ref]);
+      const oldRoot = state.activeRoot || settings.sourceRoot || manual?.previousCheckout || manual?.sourceRoot;
+      if (manual) {
+        try { settings = { ...settings, ...tracking(manual.sourceRoot) }; }
+        catch {
+          if (!settings.remote || !settings.ref || ![settings.sourceRoot, state.activeRoot].includes(manual.sourceRoot)) {
+            throw new Error("Укажите Git-копию Testdocs Kit с настроенной удалённой веткой.");
+          }
+        }
+        settings.enabled = manual.enabled ?? settings.enabled ?? true;
+        settings.intervalHours = manual.intervalHours ?? settings.intervalHours ?? DEFAULT_INTERVAL_HOURS;
+      }
+      if (!fs.existsSync(getConfigFile())) throw new Error("Сохранённые настройки не найдены. Для первой установки используйте npm run setup.");
+      const interactive = Boolean(manual && process.stdin.isTTY);
+      const output = git(["ls-remote", "--exit-code", settings.remote, settings.ref], manual?.sourceRoot, interactive);
       const commit = output.split(/\s+/)[0];
       if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new Error("Источник вернул некорректную версию.");
-      if (commit === state.commit) { write(stateFile(), { ...checked, status: "current" }); return "current"; }
-      const releases = path.join(updateDirectory(), "releases");
-      fs.mkdirSync(releases, { recursive: true, mode: 0o700 });
-      const oldRoot = state.activeRoot || settings.sourceRoot;
-      try { git(["diff", "--quiet", "HEAD", "--", "skills", "rules", "integrations", "scripts", "mcp", "package.json"], oldRoot); }
-      catch { throw new Error("Установленные исходники изменены локально или недоступны; требуется ручное обновление."); }
-      const root = path.join(fs.realpathSync(releases), `${commit}-${crypto.randomUUID()}`);
-      candidate = root;
-      // Never reuse a release directory: even an older release may still serve a live chat.
-      fs.mkdirSync(root, { mode: 0o700 });
-      git(["init", "--quiet"], root);
-      git(["remote", "add", "origin", settings.remote], root);
-      git(["fetch", "--quiet", "--depth=1", "origin", settings.ref], root);
-      if (git(["rev-parse", "FETCH_HEAD"], root) !== commit) throw new Error("Ветка изменилась во время загрузки; повторим позже.");
-      git(["checkout", "--quiet", "--detach", commit], root);
+      if (!manual) {
+        if (commit === state.commit) { write(stateFile(), { ...checked, status: "current" }); return "current"; }
+        try { git(["diff", "--quiet", "HEAD", "--", "skills", "rules", "integrations", "scripts", "mcp", "package.json"], oldRoot); }
+        catch { throw new Error("Установленные исходники изменены локально или недоступны; требуется ручное обновление."); }
+      }
+      const root = candidate = downloadRelease(settings, commit, interactive);
       for (const entry of ["scripts/install.mjs", "scripts/launch-mcp.mjs", "scripts/auto-update.mjs", "skills"]) {
         if (!fs.existsSync(path.join(root, entry))) throw new Error("Версия не поддерживает безопасное автообновление.");
       }
@@ -255,8 +287,9 @@ export async function checkForUpdates({ force = false, prepare = install, activa
       write(shadowConfig, config);
       if (fs.existsSync(getOpenCodeConfigFile())) fs.copyFileSync(getOpenCodeConfigFile(), path.join(shadow, "opencode.json"));
       log = fs.openSync(path.join(updateDirectory(), "update.log"), "w", 0o600);
-      const env = childEnvironment();
-      await prepare(root, ["--reuse", "--no-cli", "--skip-browser-auth"], { ...env,
+      const env = childEnvironment(manual);
+      const installArgs = ["--reuse", "--no-cli", "--skip-browser-auth", ...(manual?.installArgs || [])];
+      await prepare(root, installArgs, { ...env,
         TESTDOCS_INSTALL_ROOT: shadow, TESTDOCS_CONFIG_DIR: path.join(shadow, "private"), TESTDOCS_CONFIG_FILE: shadowConfig,
         TESTDOCS_DATA_DIR: path.join(shadow, "data"), TESTDOCS_CODEX_CONFIG: path.join(shadow, "codex", "config.toml"),
         TESTDOCS_OPENCODE_CONFIG: path.join(shadow, "opencode.json"),
@@ -264,13 +297,15 @@ export async function checkForUpdates({ force = false, prepare = install, activa
         XDG_STATE_HOME: path.join(shadow, "state"), XDG_CACHE_HOME: path.join(shadow, "cache") }, log);
       if (hash(getConfigFile()) !== configHash) throw new Error("Настройки изменены во время подготовки; повторим позже.");
       const backup = path.join(updateDirectory(), "backups", `${Date.now()}-${process.pid}`);
-      const records = snapshot(installationTargets(state.activeRoot || settings.sourceRoot, root, config), backup);
+      const targets = installationTargets(oldRoot, root, config);
+      if (manual) targets.push(settingsFile());
+      const records = snapshot(targets, backup);
       // Persist rollback before any real client or skill files are touched (also covers process termination).
       write(stateFile(), { ...checked, transaction: { backup, previous: checked } });
       try {
-        await activate(root, ["--reuse", "--activate-update", "--skip-browser-auth", "--no-cli"],
-          { ...env, TESTDOCS_PREVIOUS_SKILL_ROOT: state.activeRoot || settings.sourceRoot }, log);
-        write(stateFile(), { commit, activeRoot: root, previousRoot: state.activeRoot || settings.sourceRoot,
+        await activate(root, [...installArgs, "--activate-update"], { ...env, TESTDOCS_PREVIOUS_SKILL_ROOT: oldRoot }, log);
+        if (manual) write(settingsFile(), settings);
+        write(stateFile(), { commit, activeRoot: root, previousRoot: oldRoot,
           lastCheckedAt: checked.lastCheckedAt, updatedAt: Date.now(), status: "updated", backup });
       } catch (error) { restore(records); write(stateFile(), checked); throw error; }
       return "updated";

@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDataDir } from "./paths.mjs";
+import { assertLocalPath, getDataDir } from "./paths.mjs";
 import { workspaceSegment } from "./workspace-paths.mjs";
 
 const scopeKeys = ["connection", "project", "feature", "scope"];
@@ -88,7 +88,7 @@ function sections(values, sources, platform, metadata = false) {
   return result;
 }
 function basePath(value, dataRoot) {
-  return path.join(dataRoot, "context", ...scopeKeys.map((key) => workspaceSegment(value[key], key)));
+  return assertLocalPath(path.join(dataRoot, "context", ...scopeKeys.map((key) => workspaceSegment(value[key], key))));
 }
 function taskPath(value, dataRoot) {
   return path.join(basePath(value, dataRoot), workspaceSegment(value.task, "task"), workspaceSegment(value.platform, "platform"));

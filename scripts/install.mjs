@@ -19,6 +19,8 @@ import { collectRepositories, normalizeRepositories } from "./repository-config.
 import { validateRepositoryCa } from "./repository-tls.mjs";
 import { authenticateMcpClients, codexWriteApprovalMode } from "./client-mcp.mjs";
 import {
+  assertLocalPath,
+  getClaudeConfigFile,
   getCodexConfigFile,
   getConfigDir,
   getConfigFile,
@@ -978,10 +980,10 @@ function installSkills(clients, force, activateUpdate) {
   const home = getInstallHome();
   const options = { previousRepoRoot: process.env.TESTDOCS_PREVIOUS_SKILL_ROOT || previousSkillRoot(), strict: activateUpdate, prune: activateUpdate };
   if (clients.some((client) => ["codex", "opencode", "generic"].includes(client))) {
-    installSkillSet({ repoRoot, destinationRoot: path.join(home, ".agents", "skills"), storageRoot: path.join(getConfigDir(), "skill-pack"), force, ...options });
+    installSkillSet({ repoRoot, destinationRoot: assertLocalPath(path.join(home, ".agents", "skills")), storageRoot: path.join(getConfigDir(), "skill-pack"), force, ...options });
   }
   if (clients.includes("claude")) {
-    installSkillSet({ repoRoot, destinationRoot: path.join(home, ".claude", "skills"), storageRoot: path.join(getConfigDir(), "skill-pack"), force, ...options });
+    installSkillSet({ repoRoot, destinationRoot: assertLocalPath(path.join(home, ".claude", "skills")), storageRoot: path.join(getConfigDir(), "skill-pack"), force, ...options });
   }
 }
 
@@ -1288,7 +1290,7 @@ function configureClaude(config, noCli, activateUpdate) {
   fs.writeFileSync(commandsFile, `${claudeCommands(config).join("\n")}\n`, "utf8");
 
   if (activateUpdate) {
-    const target = path.join(getInstallHome(), ".claude.json");
+    const target = getClaudeConfigFile();
     const data = fs.existsSync(target) ? JSON.parse(fs.readFileSync(target, "utf8")) : {};
     data.mcpServers ||= {};
     for (const name of Object.keys(data.mcpServers)) if (name.startsWith("testdocs_")) delete data.mcpServers[name];

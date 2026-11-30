@@ -2,6 +2,22 @@
 
 ## Если что-то не работает
 
+### `npm run update` завершается с `mmap failed`
+
+Если старая команда выводит `fatal: mmap failed: Operation timed out` и `fetch-pack: invalid index-pack output`, Git прервался при обработке скачанных объектов в прежней копии. Из одного лога точная причина тайм-аута неизвестна. На Mac используйте папку вне iCloud Drive и других синхронизируемых каталогов. Рабочий стол и Документы тоже могут синхронизироваться с iCloud. [Документация Apple](https://support.apple.com/en-euro/109344)
+
+Один раз выполните из папки прежней установки:
+
+```bash
+old_checkout="$PWD"
+new_checkout="$(mktemp -d "$HOME/testdocs-kit.XXXXXX")" &&
+  git clone --depth 1 https://github.com/maldenbergsergey-png/testdocs-kit.git "$new_checkout" &&
+  cd "$new_checkout" &&
+  npm run update -- --previous-checkout "$old_checkout"
+```
+
+Команда применит настройки, уже сохранённые этим пользователем. Прежний checkout и данные проектов сохранятся. После успешного обновления перезапустите AI-клиент и выполняйте следующие ручные обновления в новом checkout. Проверить применённый коммит и путь к релизу можно через `npm run update:status`.
+
 ### `npm run setup` не запускается
 
 Проверьте:
