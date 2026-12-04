@@ -44,6 +44,8 @@ For a later design comparison, follow the state rules: assess saved states first
 
 After saving a substantive run report, automatically save its [brief run record](../../rules/project-memory-rules.md#сохранение) when project and task identity are established, unless the user asks not to retain it. Use the same run ID when continuing delivery.
 
+For findings spanning a client and an API, [identify the component from the observed exchange](../../rules/execution-report-rules.md#компонент-дефекта) while the state is available. Capture the request, original response and relevant UI evidence before leaving that state. Use [one visible line per reproduction action](../../rules/test-checklist-standard.md#шаги-в-колонке-как-проверить) in the plan and filled rows.
+
 ## Tool selection
 
 - Prefer a purpose-built connected capability for structured reads such as issues, Figma nodes, API collections and logs.

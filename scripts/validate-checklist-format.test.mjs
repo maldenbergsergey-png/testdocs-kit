@@ -52,3 +52,34 @@ test("validates the clarification section without requiring an observation", () 
   assert.throws(() => validateChecklist(`${questions}\n${row.replace(/\|При одинаковой.*?(?=\|\{color)/, "| ")}`), /в комментарии должен быть вопрос/);
   assert.throws(() => validateChecklist(`${questions}\n${row.replace("{color:#0052cc}*ТРЕБУЕТ УТОЧНЕНИЯ*{color}", "OK")}`), /ожидается статус ТРЕБУЕТ УТОЧНЕНИЯ/);
 });
+
+test("numbered actions must be consecutive and occupy separate Jira lines", () => {
+  const row = steps => `|1.|Сохранение|${steps}|Профиль обновлён| | | |`;
+  check(row(String.raw`1. Открыть профиль \\ 2. Нажать "Сохранить"`));
+  for (const steps of [
+    "1. Открыть профиль 2. нажать кнопку",
+    "Открыть профиль 2. Нажать кнопку",
+    String.raw`1. Открыть профиль\n2. Нажать кнопку`,
+    "1. Открыть профиль<br>2. Нажать кнопку",
+    String.raw`1. Открыть профиль \\ 3. Нажать кнопку`,
+    String.raw`1. Открыть профиль \\ Нажать кнопку`
+  ]) {
+    assert.throws(() => check(row(steps)), /отдельной отображаемой строке/, steps);
+  }
+  check(row(String.raw`1. Открыть «2. Проверка» \\ 2. Ввести 2.5`));
+  const curl = "{code}curl 'https://test.invalid/'{code}";
+  assert.throws(() => check(row("1. Открыть профиль \\\\ Получить токен \\\\ " + curl)), /отдельной отображаемой строке/);
+  assert.throws(() => check(row("Запрос \\\\ " + curl)), /отдельной отображаемой строке/);
+});
+
+test("filled reports keep request captions, multiline code, raw response and step positions", () => {
+  const text = String.raw`1. Открыть профиль \\ 2. Обновить профиль \\ Запрос \\ {code:bash}curl 'https://test.invalid/?view=2.0' \
+  --data-raw '{"sample":"1. first 2. second","value":"A||B"}'{code}`;
+  const body = '{ "code":"B",  "amount":1.00,\n "message":"2. text|data" }';
+  const row = `|1.|Обновление|${text}|HTTP 200|HTTP 400 {code:json}${body}{code}|BE (backend)|{color:#d04437}*НЕ OK*{color}|`;
+  const report = header + "\n" + row;
+  validateChecklist(report, "report.txt", { stepsOnly: true });
+  assert.throws(() => validateChecklist(report), /Фактический результат/);
+  assert.throws(() => validateChecklist(report.replace(String.raw` \\ 2. Обновить`, " 2. Обновить"),
+    "report.txt", { stepsOnly: true }), /отдельной отображаемой строке/);
+});
